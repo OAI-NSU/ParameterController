@@ -11,7 +11,7 @@ from pymongo import AsyncMongoClient
 from sat_frames import frames_map_0x02
 
 from parameter_controller.L0.config import get_qualifier, load_config, nested_dict
-from parameter_controller.L0.db_documents import HistoryDoc, ParameterDoc, TMI_StateDoc
+from parameter_controller.L0.db_documents import HistoryDoc, ParameterDoc, TMI_StateDoc, PendingDoc
 from parameter_controller.L0.models import EventLevel
 
 
@@ -73,18 +73,14 @@ class DB_ParamController:
             'dev_id': dev_id,
             'frame_type': frame_type,
         }
-        model_dict = await self.tmi.find_one(filter)
-        if model_dict:
-            model = TMI_StateDoc.model_validate(model_dict)
-            model.hex_data = hex_data
-            model.last_update = timestamp
-            await model.save()
 
+        await self._update_tmi_state(filter, hex_data, timestamp)
         params = self.params_dict[sat_id][dev_id][frame_type]
         errors, warnings = frame.get_failed_params(params)
         notifications: list[Notification] = [*errors, *warnings]
         about_to_notify: list[ParameterDoc] = []
-        await self.pending.find(filter).to_list()
+        pending: list[PendingDoc] = [PendingDoc.model_validate(val)
+                                     async for val in self.pending.find(filter)]
 
         async for model, n in self.request_params(notifications, filter):
             if not model.bitfield:
@@ -97,9 +93,16 @@ class DB_ParamController:
 
             await model.save()
 
+    async def _update_tmi_state(self, filter: dict, hex_data: str, timestamp: datetime):
+        model_dict: dict | None = await self.tmi.find_one(filter)
+        if model_dict:
+            model = TMI_StateDoc.model_validate(model_dict)
+            model.hex_data = hex_data
+            model.last_update = timestamp
+            await model.save()
 
-
-    async def update_tracked_fields_history(self, ts: datetime, parsed_frame: Frame):
+    async def update_tracked_fields_history(self, ts: datetime,
+                                            parsed_frame: Frame):
         for label, field in self.L0_tracking_fields.items():
             if isinstance(field, dict):
                 for bit_label, bitfield in field.items():
